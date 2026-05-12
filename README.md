@@ -1,4 +1,6 @@
-# track-sdk
+# TraceHub
+
+> 公共的埋点服务 · 多项目复用的用户行为采集与分析栈
 
 Unified user-behavior tracking SDK shared across multiple projects. Backend is **self-hosted Umami v2** (private, on-prem, < 1 GB RAM); transport layer is pluggable so you can swap to PostHog later without changing business code.
 
