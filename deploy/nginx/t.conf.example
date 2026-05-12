@@ -1,0 +1,92 @@
+# Nginx reverse proxy for the track endpoint.
+# Replace t.example.com with your real subdomain. Put TLS certs in place first
+# (e.g. via certbot --nginx), then `nginx -t && systemctl reload nginx`.
+#
+# Goals:
+#   1. Terminate TLS.
+#   2. Truncate the client IP before it reaches Umami (IPv4 /24, IPv6 /48-ish).
+#   3. Rate-limit casual abuse.
+#   4. Keep the path /m/* so ad-blockers don't trip on "analytics"/"track".
+
+map $remote_addr $client_ip_anon {
+    # IPv4: zero the last octet.
+    ~^(?P<a>\d+)\.(?P<b>\d+)\.(?P<c>\d+)\.\d+$  "$a.$b.$c.0";
+    # IPv6: keep the first three hextets only.
+    ~^(?P<x>[0-9a-fA-F]+):(?P<y>[0-9a-fA-F]+):(?P<z>[0-9a-fA-F]+):.*$  "$x:$y:$z::";
+    # Fallback (private / unknown formats).
+    default                                       "0.0.0.0";
+}
+
+limit_req_zone $client_ip_anon zone=track_per_ip:10m rate=20r/s;
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name t.example.com;
+    # Redirect everything to HTTPS, except ACME challenge for cert renewal.
+    location /.well-known/acme-challenge/ { root /var/www/letsencrypt; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name t.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/t.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/t.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+
+    # CORS: allow the three apps (and future ones) to POST events.
+    # Use a regex if you have many subdomains; or echo back the request Origin
+    # after validating it against a server-side allowlist. Below is a permissive
+    # baseline — tighten in prod.
+    set $cors_origin "";
+    if ($http_origin ~* "^https?://([a-z0-9.-]+\.)?(your-domain-1|your-domain-2|your-domain-3)\.com$") {
+        set $cors_origin $http_origin;
+    }
+
+    # Common headers + IP anonymization for both Umami endpoints we proxy.
+    location /m/c {
+        limit_req zone=track_per_ip burst=40 nodelay;
+
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin "$cors_origin" always;
+            add_header Access-Control-Allow-Methods "POST, OPTIONS" always;
+            add_header Access-Control-Allow-Headers "Content-Type, X-Track-Aid, X-Track-Sid" always;
+            add_header Access-Control-Max-Age 86400 always;
+            return 204;
+        }
+        add_header Access-Control-Allow-Origin "$cors_origin" always;
+
+        proxy_set_header Host               $host;
+        proxy_set_header X-Forwarded-Proto  $scheme;
+        # Pass anonymized IP only — Umami's CLIENT_IP_HEADER reads this header.
+        proxy_set_header X-Forwarded-For    $client_ip_anon;
+        proxy_set_header X-Real-IP          $client_ip_anon;
+        proxy_set_header User-Agent         $http_user_agent;
+
+        proxy_pass http://127.0.0.1:3000/api/send;
+    }
+
+    # Optional: also expose the renamed tracker script if you ever want to
+    # embed Umami's official script as a fallback. SDK doesn't use it.
+    location = /m/s.js {
+        proxy_set_header Host $host;
+        proxy_pass http://127.0.0.1:3000/script.js;
+    }
+
+    # Umami admin dashboard (basic auth strongly recommended; or restrict to your IP).
+    location / {
+        # auth_basic "track-admin";
+        # auth_basic_user_file /etc/nginx/.htpasswd;
+        # allow YOUR.OFFICE.IP/32;
+        # deny all;
+
+        proxy_set_header Host               $host;
+        proxy_set_header X-Forwarded-Proto  $scheme;
+        proxy_set_header X-Forwarded-For    $client_ip_anon;
+        proxy_pass http://127.0.0.1:3000;
+    }
+}

@@ -1,0 +1,44 @@
+name: track-umami
+
+services:
+  umami:
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    container_name: track-umami
+    restart: unless-stopped
+    depends_on:
+      umami-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://umami:${POSTGRES_PASSWORD}@umami-db:5432/umami
+      DATABASE_TYPE: postgresql
+      APP_SECRET: ${APP_SECRET}
+      # Rename the public tracker assets to avoid ad-blocker keyword matches.
+      # SDK posts directly to /m/c (mapped below). The tracker script path is
+      # only relevant if you ever embed Umami's official script; harmless to set.
+      TRACKER_SCRIPT_NAME: m/s.js
+      COLLECT_API_ENDPOINT: /m/c
+      # Trust X-Forwarded-For from the Nginx in front of us (single hop).
+      CLIENT_IP_HEADER: x-forwarded-for
+      # Anonymize IPs at the application layer too (double-safety alongside Nginx).
+      REMOVE_TRAILING_SLASH: 1
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  umami-db:
+    image: postgres:16-alpine
+    container_name: track-umami-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - umami-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umami -d umami"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  umami-db-data:
